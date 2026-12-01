@@ -178,7 +178,7 @@ struct PanelView: View {
                     }
                     .contentShape(Rectangle())
                     .onTapGesture { expanded = expanded == g.id ? nil : g.id }
-                    if expanded == g.id { details(for: g) }
+                    if expanded == g.id { ProcessDetails(group: g, control: monitor.processControl) }
                 }
                 .font(.callout)
                 .padding(.vertical, 2)
@@ -192,32 +192,6 @@ struct PanelView: View {
         if let owner = g.ownerName { parts.append("aberto por \(owner)") }
         parts.append("há \(Fmt.duration(g.elapsed))")
         return parts.joined(separator: " · ")
-    }
-
-    /// Every process in the group: pid, CPU, memory and how long it has been running.
-    private func details(for g: ProcessGroup) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            ForEach(g.processes.sorted { $0.memory > $1.memory }.prefix(12)) { p in
-                HStack(spacing: 6) {
-                    Text(p.name).lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 4)
-                    Text("pid \(p.id)").foregroundStyle(.tertiary)
-                    Text(String(format: "%.0f%%", p.cpu)).frame(width: 36, alignment: .trailing)
-                    Text(Fmt.bytes(p.memory)).frame(width: 64, alignment: .trailing)
-                    Text(Fmt.duration(p.elapsed)).frame(width: 48, alignment: .trailing)
-                }
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-            }
-            if g.processes.count > 12 {
-                Text("+ \(g.processes.count - 12) processos menores").font(.caption2).foregroundStyle(.tertiary)
-            }
-            if let owner = g.ownerName {
-                Text("Para liberar: feche ou pare isso dentro de \(owner).").font(.caption2).foregroundStyle(.tertiary)
-            }
-        }
-        .padding(.leading, 34)
-        .padding(.vertical, 2)
     }
 
     private func value(for g: ProcessGroup) -> String {
@@ -493,6 +467,84 @@ struct LinkSection: View {
                 .help("Testa sozinho, no máximo 1× a cada 2 h, 4 h ou por dia, depois de \(Int(Monitor.speedTestIdle / 60)) min sem teclado e mouse, na tomada e com a rede parada. Cada teste usa algumas centenas de MB.")
             }
             .padding(.leading, 92)
+        }
+    }
+}
+
+/// Every process in a group (pid, CPU, memory, age) with buttons to end them:
+/// a polite request first, then "force" for whatever is still running a few seconds later.
+struct ProcessDetails: View {
+    let group: ProcessGroup
+    @ObservedObject var control: ProcessControl
+    @State private var confirmAll = false
+    @State private var confirmPid: pid_t?
+
+    var body: some View {
+        let endable = group.processes.map(\.id).filter(ProcessControl.canEnd)
+        let stuck = endable.filter(control.needsForce)
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(group.processes.sorted { $0.cpu + Double($0.memory) / 1e9 > $1.cpu + Double($1.memory) / 1e9 }.prefix(12)) { p in
+                HStack(spacing: 6) {
+                    Text(p.name).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    Text("pid \(p.id)").foregroundStyle(.tertiary)
+                    Text(String(format: "%.0f%%", p.cpu)).frame(width: 36, alignment: .trailing)
+                    Text(Fmt.bytes(p.memory)).frame(width: 60, alignment: .trailing)
+                    Text(Fmt.duration(p.elapsed)).frame(width: 44, alignment: .trailing)
+                    endButton(for: p.id, endable: endable.contains(p.id))
+                }
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+            }
+            if group.processes.count > 12 {
+                Text("+ \(group.processes.count - 12) processos menores").font(.caption2).foregroundStyle(.tertiary)
+            }
+            if !endable.isEmpty {
+                HStack {
+                    if !stuck.isEmpty {
+                        Button("Forçar encerramento (\(stuck.count))") { control.force(stuck) }
+                            .tint(.red)
+                            .help("Ainda rodando depois do pedido normal; encerra na hora, sem salvar")
+                    } else {
+                        Button(confirmAll ? "Confirmar: encerrar \(endable.count == 1 ? "processo" : "\(endable.count) processos")"
+                                          : "Encerrar \(endable.count == group.processes.count ? "tudo" : "os \(endable.count) possíveis")") {
+                            if confirmAll { control.end(endable); confirmAll = false } else { confirmAll = true }
+                        }
+                        .tint(confirmAll ? .red : nil)
+                        .help("Pede para fechar normalmente (o app pode salvar). Se continuar rodando, aparece Forçar.")
+                    }
+                    Spacer()
+                }
+                .controlSize(.small)
+                .padding(.top, 3)
+            } else if let owner = group.ownerName {
+                Text("Para liberar: feche ou pare isso dentro de \(owner).").font(.caption2).foregroundStyle(.tertiary)
+            } else {
+                Text("Processo do macOS: não pode ser encerrado por aqui.").font(.caption2).foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.leading, 34)
+        .padding(.vertical, 2)
+        .onChange(of: group.id) { _ in confirmAll = false; confirmPid = nil }
+    }
+
+    @ViewBuilder private func endButton(for pid: pid_t, endable: Bool) -> some View {
+        if !endable {
+            Color.clear.frame(width: 16)
+        } else if control.needsForce(pid) {
+            Button { control.force([pid]) } label: { Image(systemName: "bolt.circle.fill").foregroundStyle(.red) }
+                .buttonStyle(.plain).frame(width: 16).help("Ainda rodando: forçar encerramento")
+        } else if control.isEnding(pid) {
+            ProgressView().controlSize(.mini).frame(width: 16)
+        } else {
+            Button {
+                if confirmPid == pid { control.end([pid]); confirmPid = nil } else { confirmPid = pid }
+            } label: {
+                Image(systemName: confirmPid == pid ? "xmark.circle.fill" : "xmark.circle")
+                    .foregroundStyle(confirmPid == pid ? Color.red : Color.secondary)
+            }
+            .buttonStyle(.plain).frame(width: 16)
+            .help(confirmPid == pid ? "Clique de novo para encerrar o pid \(pid)" : "Encerrar este processo")
         }
     }
 }

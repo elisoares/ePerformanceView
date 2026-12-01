@@ -153,6 +153,7 @@ final class Monitor: ObservableObject {
     }()
 
     let updater = Updater()
+    let processControl = ProcessControl()
     private let sampler = Sampler()
     private let queue = DispatchQueue(label: "eperformanceview.sampler", qos: .utility)
     private var timer: Timer?
