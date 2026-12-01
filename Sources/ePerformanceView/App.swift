@@ -480,8 +480,10 @@ struct ProcessDetails: View {
     @State private var confirmPid: pid_t?
 
     var body: some View {
-        let endable = group.processes.map(\.id).filter(ProcessControl.canEnd)
-        let stuck = endable.filter(control.needsForce)
+        let path = group.bundlePath
+        let endable = group.processes.map(\.id).filter { ProcessControl.canEnd($0, knownPath: path) }
+        let stuck = endable.filter { control.needsForce($0) && !control.isStuck($0) }
+        let frozen = endable.filter(control.isStuck)
         VStack(alignment: .leading, spacing: 2) {
             ForEach(group.processes.sorted { $0.cpu + Double($0.memory) / 1e9 > $1.cpu + Double($1.memory) / 1e9 }.prefix(12)) { p in
                 HStack(spacing: 6) {
@@ -502,13 +504,13 @@ struct ProcessDetails: View {
             if !endable.isEmpty {
                 HStack {
                     if !stuck.isEmpty {
-                        Button("Forçar encerramento (\(stuck.count))") { control.force(stuck) }
+                        Button("Forçar encerramento (\(stuck.count))") { control.force(stuck, knownPath: path) }
                             .tint(.red)
                             .help("Ainda rodando depois do pedido normal; encerra na hora, sem salvar")
                     } else {
                         Button(confirmAll ? "Confirmar: encerrar \(endable.count == 1 ? "processo" : "\(endable.count) processos")"
                                           : "Encerrar \(endable.count == group.processes.count ? "tudo" : "os \(endable.count) possíveis")") {
-                            if confirmAll { control.end(endable); confirmAll = false } else { confirmAll = true }
+                            if confirmAll { control.end(endable, knownPath: path); confirmAll = false } else { confirmAll = true }
                         }
                         .tint(confirmAll ? .red : nil)
                         .help("Pede para fechar normalmente (o app pode salvar). Se continuar rodando, aparece Forçar.")
@@ -517,6 +519,10 @@ struct ProcessDetails: View {
                 }
                 .controlSize(.small)
                 .padding(.top, 3)
+                if !frozen.isEmpty {
+                    Text("\(frozen.count == 1 ? "1 processo não respondeu" : "\(frozen.count) processos não responderam") nem ao forçar: estão presos no macOS e só saem reiniciando o Mac.")
+                        .font(.caption2).foregroundStyle(.orange)
+                }
             } else if let owner = group.ownerName {
                 Text("Para liberar: feche ou pare isso dentro de \(owner).").font(.caption2).foregroundStyle(.tertiary)
             } else {
@@ -531,14 +537,17 @@ struct ProcessDetails: View {
     @ViewBuilder private func endButton(for pid: pid_t, endable: Bool) -> some View {
         if !endable {
             Color.clear.frame(width: 16)
+        } else if control.isStuck(pid) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).frame(width: 16)
+                .help("Preso no macOS: só sai reiniciando o Mac")
         } else if control.needsForce(pid) {
-            Button { control.force([pid]) } label: { Image(systemName: "bolt.circle.fill").foregroundStyle(.red) }
+            Button { control.force([pid], knownPath: group.bundlePath) } label: { Image(systemName: "bolt.circle.fill").foregroundStyle(.red) }
                 .buttonStyle(.plain).frame(width: 16).help("Ainda rodando: forçar encerramento")
         } else if control.isEnding(pid) {
             ProgressView().controlSize(.mini).frame(width: 16)
         } else {
             Button {
-                if confirmPid == pid { control.end([pid]); confirmPid = nil } else { confirmPid = pid }
+                if confirmPid == pid { control.end([pid], knownPath: group.bundlePath); confirmPid = nil } else { confirmPid = pid }
             } label: {
                 Image(systemName: confirmPid == pid ? "xmark.circle.fill" : "xmark.circle")
                     .foregroundStyle(confirmPid == pid ? Color.red : Color.secondary)

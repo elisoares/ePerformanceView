@@ -12,9 +12,11 @@ final class ProcessControl: ObservableObject {
     static let graceSeconds: TimeInterval = 3
 
     /// Only this user's own, non-system processes; macOS components can take the session down with them.
-    static func canEnd(_ pid: pid_t) -> Bool {
+    /// `knownPath` is where the sampler saw the program (ps); it is used when the kernel no longer reports
+    /// a path, which happens to a process that is already exiting or whose disk image was ejected.
+    static func canEnd(_ pid: pid_t, knownPath: String? = nil) -> Bool {
         guard pid > 1, pid != getpid(), kill(pid, 0) == 0 else { return false }   // 0 = exists and is ours
-        guard let path = executablePath(pid) else { return false }
+        guard let path = executablePath(pid) ?? knownPath else { return false }
         let system = ["/System/", "/usr/", "/bin/", "/sbin/", "/Library/Apple/", "/private/var/db/"]
         return !system.contains { path.hasPrefix($0) }
     }
@@ -22,9 +24,9 @@ final class ProcessControl: ObservableObject {
     static func isAlive(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 }
 
     /// Polite request: the app's own Quit when the pid is an app, otherwise SIGTERM.
-    func end(_ pids: [pid_t]) {
+    func end(_ pids: [pid_t], knownPath: String? = nil) {
         let now = Date()
-        for pid in pids where Self.canEnd(pid) {
+        for pid in pids where Self.canEnd(pid, knownPath: knownPath) {
             if let app = NSRunningApplication(processIdentifier: pid), app.terminate() {
                 // Quit lets the app save and close its helpers.
             } else {
@@ -36,9 +38,20 @@ final class ProcessControl: ObservableObject {
     }
 
     /// Forced end for what ignored the polite request.
-    func force(_ pids: [pid_t]) {
-        for pid in pids where Self.canEnd(pid) { kill(pid, SIGKILL) }
+    func force(_ pids: [pid_t], knownPath: String? = nil) {
+        let now = Date()
+        for pid in pids where Self.canEnd(pid, knownPath: knownPath) {
+            kill(pid, SIGKILL)
+            forced[pid] = now
+        }
         scheduleRefresh()
+    }
+
+    /// Forced too and still there after the grace time: stuck in the kernel, only a restart frees it.
+    @Published private(set) var forced: [pid_t: Date] = [:]
+    func isStuck(_ pid: pid_t) -> Bool {
+        guard let at = forced[pid] else { return false }
+        return Date().timeIntervalSince(at) >= Self.graceSeconds && Self.isAlive(pid)
     }
 
     /// Requested at least `graceSeconds` ago and still running.
@@ -53,6 +66,7 @@ final class ProcessControl: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.graceSeconds + 0.1) { [weak self] in
             guard let self else { return }
             requested = requested.filter { Self.isAlive($0.key) }   // forget what already exited
+            forced = forced.filter { Self.isAlive($0.key) }
         }
     }
 
