@@ -15,6 +15,9 @@ struct Suggestion: Identifiable {
 @MainActor
 final class Monitor: ObservableObject {
     @Published private(set) var snapshot = SystemSnapshot()
+    /// Whether Bimo's language model (Gemma, served by oMLX) is resident in memory right now.
+    @Published private(set) var bimoRunning = false
+    private var bimoCheckedAt = Date.distantPast
     @Published private(set) var suggestions: [Suggestion] = []
     @Published var purgeMessage: String?
     @Published var purging = false
@@ -193,6 +196,19 @@ final class Monitor: ObservableObject {
         }
     }
 
+    /// Asks the local oMLX server which models are loaded, at most every 15 s; no server means Off.
+    private func checkBimoModel() {
+        guard Date().timeIntervalSince(bimoCheckedAt) >= 15 else { return }
+        bimoCheckedAt = Date()
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:8000/api/status")!)
+        request.timeoutInterval = 1.5
+        URLSession.shared.dataTask(with: request) { data, _, _ in
+            let loaded = (data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["loaded_models"] as? [String]) ?? []
+            let on = loaded.contains { $0.lowercased().contains("gemma") }
+            DispatchQueue.main.async { if on != self.bimoRunning { self.bimoRunning = on } }
+        }.resume()
+    }
+
     private func tick() {
         guard !busy else { return }
         busy = true
@@ -200,6 +216,7 @@ final class Monitor: ObservableObject {
             let s = sampler.sample()
             DispatchQueue.main.async {
                 self.snapshot = s
+                self.checkBimoModel()
                 self.recordNetwork(s)
                 self.maybeRunSpeedTest(s)
                 self.busy = false

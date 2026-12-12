@@ -279,6 +279,12 @@ struct MatrixWidgetView: View {
             .buttonStyle(.plain)
             .disabled(monitor.speedTesting)
             .help("Medir a velocidade da internet agora (~30 s, usa algumas centenas de MB)")
+            HStack(spacing: 4) {
+                Text("> BIMO")
+                Rectangle().fill(monitor.bimoRunning ? MatrixTheme.green : MatrixTheme.critical).frame(width: 4.9, height: 4.2) // same size as one core-graph segment
+            }
+            .font(MatrixTheme.font(10))
+            .help(monitor.bimoRunning ? "On: o modelo do Bimo (Gemma, ~16 GB) está carregado na memória" : "Off: o modelo do Bimo não está na memória")
         }
         // Centered on the same axis as the other columns instead of pinned to the edges.
         .lineLimit(1)
